@@ -6,6 +6,8 @@ import { SecureKeyType, MidnightErrorCode, MidnightError } from '../types';
 import { createLogger } from '../utils/Logger';
 import { SECURE_KEYS } from '../core/constants';
 
+export { SECURE_KEYS };
+
 const logger = createLogger('SecureStorage');
 
 /**

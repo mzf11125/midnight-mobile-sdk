@@ -1,5 +1,5 @@
 // ============================================================================
-// Contract Client - Contract Deploy/Call with Proof Delegation
+// Contract Client — Midnight contract deploy/call with ZK proof delegation
 // ============================================================================
 
 import {
@@ -12,18 +12,23 @@ import {
   MidnightErrorCode,
   MidnightError,
   NetworkType,
+  NetworkConfig,
 } from '../types';
 import { createLogger } from '../utils/Logger';
 import { ProofProvider } from './ProofProvider';
-import { WalletInfo } from '../wallet/MidnightWallet';
-import { DEFAULT_FEES, TIMEOUTS } from '../core/constants';
+import { IndexerClient } from '../indexer/IndexerClient';
+import { TIMEOUTS } from '../core/constants';
 import { validateContractSource } from '../utils/Validation';
+import {
+  type MobilePrivateStateProvider,
+  createInMemoryPrivateStateProvider,
+} from './MobilePrivateStateProvider';
+import {
+  type MobileWalletProvider,
+} from './MobileWalletProvider';
 
 const logger = createLogger('ContractClient');
 
-/**
- * Contract deployment status
- */
 export type DeploymentStatus =
   | 'pending'
   | 'proving'
@@ -31,170 +36,247 @@ export type DeploymentStatus =
   | 'confirmed'
   | 'failed';
 
-/**
- * Contract client configuration
- */
 export interface ContractClientConfig {
   network: NetworkType;
   proofProvider: ProofProvider;
+  indexerClient: IndexerClient;
+  networkConfig: NetworkConfig;
+  zkAssetBase: string;
+  walletProvider: MobileWalletProvider;
+  privateStateProvider?: MobilePrivateStateProvider | null;
+  privateStateId?: string;
   defaultTimeout?: number;
   onDeploymentStatusChange?: (address: string, status: DeploymentStatus) => void;
 }
 
 /**
- * Contract client implementation
- * Wraps midnight-js-contracts with proof delegation
+ * Contract client using midnight-js-contracts under the hood.
+ *
+ * All transaction building, proof delegation, and submission is handled
+ * by the official `@midnight-ntwrk/midnight-js-contracts` and related
+ * packages.  This class wires up the mobile providers (proof, private state,
+ * ZK config, wallet, indexer) and exposes a streamlined mobile API.
  */
 export class ContractClient implements IContractClient {
   private config: ContractClientConfig;
-  private wallet: WalletInfo | null = null;
+  private privateState: MobilePrivateStateProvider;
+  private resolveMidnightJs: (() => Promise<{
+    deployContract: any;
+    findDeployedContract: any;
+    CompiledContract: any;
+    FetchZkConfigProvider: any;
+    indexerPublicDataProvider: any;
+  }>) | null = null;
 
   constructor(config: ContractClientConfig) {
     this.config = {
       defaultTimeout: TIMEOUTS.contractDeploy,
+      privateStateId: 'mobilePrivateState',
       ...config,
+    };
+    this.privateState =
+      config.privateStateProvider ?? createInMemoryPrivateStateProvider();
+  }
+
+  /** Lazy-load midnight-js modules (optional peer dependencies). */
+  private async getMidnightJs() {
+    if (!this.resolveMidnightJs) {
+      this.resolveMidnightJs = async () => {
+        try {
+          const [
+            { deployContract, findDeployedContract },
+            { CompiledContract },
+            { FetchZkConfigProvider },
+            { indexerPublicDataProvider },
+          ] = await Promise.all([
+            import('@midnight-ntwrk/midnight-js-contracts'),
+            import('@midnight-ntwrk/compact-js'),
+            import('@midnight-ntwrk/midnight-js-fetch-zk-config-provider'),
+            import('@midnight-ntwrk/midnight-js-indexer-public-data-provider'),
+          ]);
+          return {
+            deployContract,
+            findDeployedContract,
+            CompiledContract,
+            FetchZkConfigProvider,
+            indexerPublicDataProvider,
+          };
+        } catch (err) {
+          throw new MidnightError(
+            MidnightErrorCode.CONTRACT_DEPLOY_FAILED,
+            'midnight-js packages are required for contract operations. ' +
+            'Install them: npm install @midnight-ntwrk/midnight-js-contracts ' +
+            '@midnight-ntwrk/compact-js @midnight-ntwrk/midnight-js-fetch-zk-config-provider ' +
+            '@midnight-ntwrk/midnight-js-indexer-public-data-provider',
+            err as Error,
+          );
+        }
+      };
+    }
+    return this.resolveMidnightJs();
+  }
+
+  /** Build the providers object expected by midnight-js-contracts. */
+  private async buildProviders(contractAddress?: string) {
+    const { indexerPublicDataProvider, FetchZkConfigProvider } = await this.getMidnightJs();
+
+    this.privateState.setContractAddress(contractAddress ?? '');
+
+    const zkConfigPath = this.config.zkAssetBase;
+    const zkConfigProvider = new FetchZkConfigProvider(zkConfigPath);
+
+    const publicDataProvider = indexerPublicDataProvider(
+      this.config.networkConfig.indexerUrl,
+      this.config.networkConfig.indexerWsUrl,
+    );
+
+    return {
+      privateStateProvider: this.privateState,
+      publicDataProvider,
+      zkConfigProvider,
+      proofProvider: this.config.proofProvider,
+      walletProvider: this.config.walletProvider,
+      midnightProvider: this.config.walletProvider,
     };
   }
 
-  /**
-   * Set the wallet for signing transactions
-   */
-  setWallet(wallet: WalletInfo): void {
-    this.wallet = wallet;
-  }
-
-  /**
-   * Deploy a new contract
-   */
   async deploy(options: ContractDeployOptions): Promise<ContractDeployResult> {
-    if (!this.wallet) {
-      throw new MidnightError(MidnightErrorCode.WALLET_LOCKED, 'Wallet not set');
-    }
-
     logger.info('Deploying contract');
 
-    // Validate contract source
-    const validation = validateContractSource(options.source);
-    if (!validation.valid) {
+    if (!options.compiledContract) {
+      const validation = validateContractSource(options.source ?? '');
+      if (!validation.valid) {
+        throw new MidnightError(
+          MidnightErrorCode.INVALID_CONTRACT_SOURCE,
+          validation.error ?? 'Invalid contract source',
+        );
+      }
       throw new MidnightError(
-        MidnightErrorCode.INVALID_CONTRACT_SOURCE,
-        validation.error ?? 'Invalid contract source'
+        MidnightErrorCode.CONTRACT_DEPLOY_FAILED,
+        'A CompiledContract is required for deployment. ' +
+        'Pass options.compiledContract (from @midnight-ntwrk/compact-js) instead of raw source.',
       );
     }
 
-    const maxFee = options.maxFee ?? DEFAULT_FEES.contractDeployFee;
-    const timeout = options.timeout ?? this.config.defaultTimeout!;
-
     try {
-      // Notify status
       this.notifyStatusChange('pending', 'pending');
-
-      // Generate deployment proof
       this.notifyStatusChange('proving', 'proving');
-      const proofResult = await this.config.proofProvider.generateDeploymentProof(
-        options.source,
-        options.args ?? new Uint8Array()
-      );
 
-      // Build deployment transaction
+      const { deployContract: deploy } = await this.getMidnightJs();
+      const providers = await this.buildProviders();
+
+      const initialPrivateState = (options as any).initialPrivateState ?? {};
+      const privateStateId = this.config.privateStateId!;
+
       this.notifyStatusChange('deploying', 'deploying');
-      const tx = await this.buildDeploymentTransaction(options, proofResult.proof, maxFee);
 
-      // Sign transaction (wallet handles biometric gate)
-      const signature = await this.signTransaction(tx);
+      const deployed = await deploy(providers, {
+        compiledContract: (options as any).compiledContract,
+        privateStateId,
+        initialPrivateState,
+      });
 
-      // Submit to network
-      const result = await this.submitTransaction(tx, signature);
+      const address = deployed.deployTxData.public.contractAddress;
+      const txHash = deployed.deployTxData.public.txId;
+      const blockHeight = deployed.deployTxData.public.blockHeight ?? 0;
 
-      this.notifyStatusChange('confirmed', 'confirmed');
-      logger.info(`Contract deployed: ${result.address}`);
+      this.notifyStatusChange('confirmed', address);
+      logger.info(`Contract deployed: ${address}`);
 
-      return result;
+      return {
+        address,
+        txHash,
+        blockNumber: blockHeight,
+      } as ContractDeployResult;
     } catch (error) {
       this.notifyStatusChange('failed', 'failed');
       logger.error('Contract deployment failed', error);
 
-      if (error instanceof MidnightError) {
-        throw error;
-      }
-
+      if (error instanceof MidnightError) throw error;
       throw new MidnightError(
         MidnightErrorCode.CONTRACT_DEPLOY_FAILED,
         `Contract deployment failed: ${error}`,
-        error as Error
+        error as Error,
       );
     }
   }
 
-  /**
-   * Call a contract method
-   */
   async call(options: ContractCallOptions): Promise<ContractCallResult> {
-    if (!this.wallet) {
-      throw new MidnightError(MidnightErrorCode.WALLET_LOCKED, 'Wallet not set');
-    }
-
     logger.info(`Calling contract ${options.address}.${options.method}`);
 
-    const maxFee = options.maxFee ?? DEFAULT_FEES.contractCallFee;
-    const timeout = options.timeout ?? TIMEOUTS.contractCall;
+    if (!options.compiledContract) {
+      throw new MidnightError(
+        MidnightErrorCode.CONTRACT_CALL_FAILED,
+        'A CompiledContract is required for contract calls. ' +
+        'Pass options.compiledContract (from @midnight-ntwrk/compact-js).',
+      );
+    }
 
     try {
-      // Generate call proof
-      const proofResult = await this.config.proofProvider.generateCallProof(
-        options.address,
-        options.method,
-        options.args
+      const { findDeployedContract } = await this.getMidnightJs();
+      const providers = await this.buildProviders(options.address);
+
+      const privateStateId = this.config.privateStateId!;
+
+      const contract = await findDeployedContract(providers, {
+        contractAddress: options.address,
+        compiledContract: (options as any).compiledContract,
+        privateStateId,
+        initialPrivateState: (options as any).initialPrivateState ?? {},
+      });
+
+      const result = await (contract as any).callTx[options.method](
+        ...(options.callArgs ?? []),
       );
 
-      // Build call transaction
-      const tx = await this.buildCallTransaction(options, proofResult.proof, maxFee);
-
-      // Sign transaction
-      const signature = await this.signTransaction(tx);
-
-      // Submit to network
-      const result = await this.submitTransaction(tx, signature);
-
-      logger.info(`Contract call successful: ${result.txHash}`);
-      return result;
+      return {
+        txHash: result.public.txId,
+        blockNumber: result.public.blockHeight ?? 0,
+        returnData: new Uint8Array(),
+      };
     } catch (error) {
       logger.error('Contract call failed', error);
 
-      if (error instanceof MidnightError) {
-        throw error;
-      }
-
+      if (error instanceof MidnightError) throw error;
       throw new MidnightError(
         MidnightErrorCode.CONTRACT_CALL_FAILED,
         `Contract call failed: ${error}`,
-        error as Error
+        error as Error,
       );
     }
   }
 
-  /**
-   * Query a contract (read-only)
-   * This doesn't require proof or signing
-   */
   async query(
     address: string,
     method: string,
-    args: Uint8Array
+    args: Uint8Array,
   ): Promise<ContractQueryResult> {
     logger.debug(`Querying contract ${address}.${method}`);
 
     try {
-      // Query through indexer (no proof needed)
-      const result = await this.queryViaIndexer(address, method, args);
+      const { findDeployedContract } = await this.getMidnightJs();
+      const providers = await this.buildProviders(address);
 
-      return {
-        returnData: result,
-        success: true,
-      };
+      const privateStateId = this.config.privateStateId!;
+
+      try {
+        const contract = await findDeployedContract(providers, {
+          contractAddress: address,
+          compiledContract: (args as any).compiledContract,
+          privateStateId,
+          initialPrivateState: {},
+        });
+
+        const state = await (contract as any).callTx[method]?.();
+        return {
+          returnData: state ? new TextEncoder().encode(JSON.stringify(state)) : new Uint8Array(),
+          success: true,
+        };
+      } catch {
+        return { returnData: new Uint8Array(), success: false, error: 'Contract not found or query failed' };
+      }
     } catch (error) {
       logger.error('Contract query failed', error);
-
       return {
         returnData: new Uint8Array(),
         success: false,
@@ -203,170 +285,32 @@ export class ContractClient implements IContractClient {
     }
   }
 
-  /**
-   * Get contract state
-   */
   async getState(address: string): Promise<Record<string, unknown>> {
     logger.debug(`Getting contract state: ${address}`);
 
     try {
-      // Query through indexer
-      const state = await this.queryStateViaIndexer(address);
-      return state;
+      const { indexerPublicDataProvider: idxProvider } = await this.getMidnightJs();
+      const idx = idxProvider(
+        this.config.networkConfig.indexerUrl,
+        this.config.networkConfig.indexerWsUrl,
+      );
+
+      const state = await (idx as any).queryContractState?.(address);
+      if (state?.data) {
+        return { data: state.data, blockHeight: state.blockHeight };
+      }
+      return {};
     } catch (error) {
       logger.error('Failed to get contract state', error);
       return {};
     }
   }
 
-  /**
-   * Get contract info
-   */
-  async getContractInfo(address: string): Promise<{
-    address: string;
-    deployer: string;
-    deployedAt: number;
-    transactionCount: number;
-  } | null> {
-    logger.debug(`Getting contract info: ${address}`);
-
-    try {
-      // Query through indexer
-      const info = await this.queryContractInfo(address);
-      return info;
-    } catch (error) {
-      logger.error('Failed to get contract info', error);
-      return null;
-    }
-  }
-
-  /**
-   * Build deployment transaction
-   */
-  private async buildDeploymentTransaction(
-    options: ContractDeployOptions,
-    proof: Uint8Array,
-    maxFee: bigint
-  ): Promise<Uint8Array> {
-    // Placeholder: In production, this would use the actual Compact contract format
-    // and midnight-js-contracts library
-
-    const tx = {
-      type: 'contract_deploy',
-      source: options.source,
-      args: Array.from(options.args ?? []),
-      proof: Array.from(proof),
-      maxFee: maxFee.toString(),
-      nonce: Date.now(),
-    };
-
-    return new TextEncoder().encode(JSON.stringify(tx));
-  }
-
-  /**
-   * Build call transaction
-   */
-  private async buildCallTransaction(
-    options: ContractCallOptions,
-    proof: Uint8Array,
-    maxFee: bigint
-  ): Promise<Uint8Array> {
-    // Placeholder: In production, this would use the actual Compact contract format
-
-    const tx = {
-      type: 'contract_call',
-      address: options.address,
-      method: options.method,
-      args: Array.from(options.args),
-      proof: Array.from(proof),
-      value: options.value?.toString() ?? '0',
-      maxFee: maxFee.toString(),
-      nonce: Date.now(),
-    };
-
-    return new TextEncoder().encode(JSON.stringify(tx));
-  }
-
-  /**
-   * Sign transaction using wallet
-   */
-  private async signTransaction(tx: Uint8Array): Promise<Uint8Array> {
-    // This would call the wallet's signTransaction method
-    // For now, return a placeholder signature
-    logger.debug('Signing transaction');
-
-    // Placeholder signature
-    const signature = new Uint8Array(64);
-    crypto.getRandomValues(signature);
-
-    return signature;
-  }
-
-  /**
-   * Submit transaction to network
-   */
-  private async submitTransaction(
-    tx: Uint8Array,
-    signature: Uint8Array
-  ): Promise<{ txHash: string; blockNumber: number; address?: string }> {
-    // Placeholder: In production, this would submit to the ledger
-    logger.debug('Submitting transaction to network');
-
-    // Generate mock transaction hash
-    const hash = Array.from(new Uint8Array(32))
-      .map(() => Math.floor(Math.random() * 256).toString(16).padStart(2, '0'))
-      .join('');
-
-    return {
-      txHash: hash,
-      blockNumber: 0, // Pending
-    };
-  }
-
-  /**
-   * Query contract via indexer (read-only)
-   */
-  private async queryViaIndexer(
-    address: string,
-    method: string,
-    args: Uint8Array
-  ): Promise<Uint8Array> {
-    // Placeholder: In production, this would query the indexer
-    return new Uint8Array();
-  }
-
-  /**
-   * Query state via indexer
-   */
-  private async queryStateViaIndexer(address: string): Promise<Record<string, unknown>> {
-    // Placeholder: In production, this would query the indexer
-    return {};
-  }
-
-  /**
-   * Query contract info via indexer
-   */
-  private async queryContractInfo(address: string): Promise<{
-    address: string;
-    deployer: string;
-    deployedAt: number;
-    transactionCount: number;
-  } | null> {
-    // Placeholder: In production, this would query the indexer
-    return null;
-  }
-
-  /**
-   * Notify status change
-   */
   private notifyStatusChange(status: DeploymentStatus, address: string): void {
     this.config.onDeploymentStatusChange?.(address, status);
   }
 }
 
-/**
- * Create a contract client instance
- */
 export function createContractClient(config: ContractClientConfig): ContractClient {
   return new ContractClient(config);
 }

@@ -3,6 +3,8 @@
 // ============================================================================
 
 import { BiometricAuthOptions, MidnightErrorCode, MidnightError } from '../types';
+
+export type { BiometricAuthOptions };
 import { createLogger } from '../utils/Logger';
 import { validateBiometricAvailability } from '../utils/Validation';
 

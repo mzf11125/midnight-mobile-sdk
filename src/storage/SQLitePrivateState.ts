@@ -3,6 +3,8 @@
 // ============================================================================
 
 import { StorageAdapter, MemoryStorageAdapter } from './StorageAdapter';
+
+export { MemoryStorageAdapter };
 import { createLogger } from '../utils/Logger';
 import { MidnightError, MidnightErrorCode } from '../types';
 
