@@ -7,8 +7,9 @@ import { DEFAULT_DERIVATION_PATH, MIDNIGHT_COIN_TYPE } from '../core/constants';
 import { createLogger } from '../utils/Logger';
 import { validateMnemonic } from '../utils/Validation';
 import * as bip39 from 'bip39';
-import * as hdkey from 'hdkey';
+import hdkey from 'hdkey';
 import { createHash } from 'crypto';
+import { ec as EC } from 'elliptic';
 
 const logger = createLogger('KeyDerivation');
 
@@ -116,6 +117,10 @@ export function deriveKey(masterKey: hdkey, path: KeyDerivationPath): ExtendedKe
 
   const derivedKey = masterKey.derive(pathStr);
 
+  if (!derivedKey.privateKey || !derivedKey.publicKey || !derivedKey.chainCode) {
+    throw new Error(`Key derivation produced an incomplete key at path: ${pathStr}`);
+  }
+
   return {
     key: {
       privateKey: new Uint8Array(derivedKey.privateKey),
@@ -149,8 +154,7 @@ export function deriveFromMnemonic(
  * Get public key from private key
  */
 export function getPublicKey(privateKey: Uint8Array, compressed: boolean = true): Uint8Array {
-  const ec = require('elliptic').ec;
-  const secp256k1 = new ec('secp256k1');
+  const secp256k1 = new EC('secp256k1');
   const keyPair = secp256k1.keyFromPrivate(Buffer.from(privateKey));
   const publicKey = keyPair.getPublic(compressed, 'hex');
   return new Uint8Array(Buffer.from(publicKey, 'hex'));
@@ -194,8 +198,7 @@ export function deriveAddress(publicKey: Uint8Array, network: 'testnet' | 'prepr
  * Sign data with private key
  */
 export function sign(privateKey: Uint8Array, data: Uint8Array): Uint8Array {
-  const ec = require('elliptic').ec;
-  const secp256k1 = new ec('secp256k1');
+  const secp256k1 = new EC('secp256k1');
   const keyPair = secp256k1.keyFromPrivate(Buffer.from(privateKey));
   const signature = keyPair.sign(Buffer.from(data));
   return new Uint8Array(signature.toDER());
@@ -205,8 +208,7 @@ export function sign(privateKey: Uint8Array, data: Uint8Array): Uint8Array {
  * Verify signature with public key
  */
 export function verify(publicKey: Uint8Array, data: Uint8Array, signature: Uint8Array): boolean {
-  const ec = require('elliptic').ec;
-  const secp256k1 = new ec('secp256k1');
+  const secp256k1 = new EC('secp256k1');
   const keyPair = secp256k1.keyFromPublic(Buffer.from(publicKey));
   return keyPair.verify(Buffer.from(data), Buffer.from(signature));
 }
@@ -215,8 +217,7 @@ export function verify(publicKey: Uint8Array, data: Uint8Array, signature: Uint8
  * Generate random private key
  */
 export function generatePrivateKey(): Uint8Array {
-  const ec = require('elliptic').ec;
-  const secp256k1 = new ec('secp256k1');
+  const secp256k1 = new EC('secp256k1');
   const keyPair = secp256k1.genKeyPair();
   return new Uint8Array(keyPair.getPrivate().toArray());
 }

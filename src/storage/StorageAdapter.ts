@@ -66,7 +66,7 @@ export abstract class StorageAdapter implements IStorageAdapter {
    */
   abstract iterator(
     opts?: { gte?: string; lte?: string; limit?: number; reverse?: boolean }
-  ): AsyncIterator<Entry>;
+  ): AsyncIterableIterator<Entry>;
 
   /**
    * Get all values in a range
@@ -188,7 +188,7 @@ export class MemoryStorageAdapter extends StorageAdapter {
     lte?: string;
     limit?: number;
     reverse?: boolean;
-  } = {}): AsyncIterator<Entry> {
+  } = {}): AsyncIterableIterator<Entry> {
     await this.ensureInitialized();
 
     let keys = Array.from(this.store.keys());

@@ -15,7 +15,6 @@ import {
   NetworkConfig,
 } from '../types';
 import { createLogger } from '../utils/Logger';
-import { ProofProvider } from './ProofProvider';
 import { IndexerClient } from '../indexer/IndexerClient';
 import { TIMEOUTS } from '../core/constants';
 import { validateContractSource } from '../utils/Validation';
@@ -29,6 +28,26 @@ import {
 
 const logger = createLogger('ContractClient');
 
+/** Maps this SDK's NetworkType to the midnight-js NetworkId string. */
+export function toMidnightNetworkId(network: NetworkType): string {
+  switch (network) {
+    case 'mainnet':
+      return 'mainnet';
+    case 'preprod':
+      return 'preprod';
+    case 'testnet':
+    default:
+      return 'preview';
+  }
+}
+
+/** JSON-encode a value that may contain bigints (common in circuit results/ledger state). */
+function encodeReturnValue(value: unknown): Uint8Array {
+  if (value === undefined) return new Uint8Array();
+  const json = JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? v.toString() : v));
+  return new TextEncoder().encode(json);
+}
+
 export type DeploymentStatus =
   | 'pending'
   | 'proving'
@@ -38,9 +57,9 @@ export type DeploymentStatus =
 
 export interface ContractClientConfig {
   network: NetworkType;
-  proofProvider: ProofProvider;
   indexerClient: IndexerClient;
   networkConfig: NetworkConfig;
+  /** Base URL to fetch compiled ZK assets (prover/verifier keys, ZKIR) from. */
   zkAssetBase: string;
   walletProvider: MobileWalletProvider;
   privateStateProvider?: MobilePrivateStateProvider | null;
@@ -63,9 +82,9 @@ export class ContractClient implements IContractClient {
   private resolveMidnightJs: (() => Promise<{
     deployContract: any;
     findDeployedContract: any;
-    CompiledContract: any;
     FetchZkConfigProvider: any;
     indexerPublicDataProvider: any;
+    httpClientProofProvider: any;
   }>) | null = null;
 
   constructor(config: ContractClientConfig) {
@@ -78,36 +97,42 @@ export class ContractClient implements IContractClient {
       config.privateStateProvider ?? createInMemoryPrivateStateProvider();
   }
 
-  /** Lazy-load midnight-js modules (optional peer dependencies). */
+  /** Lazy-load midnight-js modules (optional peer dependencies) and set the global network ID. */
   private async getMidnightJs() {
     if (!this.resolveMidnightJs) {
       this.resolveMidnightJs = async () => {
         try {
           const [
             { deployContract, findDeployedContract },
-            { CompiledContract },
             { FetchZkConfigProvider },
             { indexerPublicDataProvider },
+            { httpClientProofProvider },
+            { setNetworkId },
           ] = await Promise.all([
             import('@midnight-ntwrk/midnight-js-contracts'),
-            import('@midnight-ntwrk/compact-js'),
             import('@midnight-ntwrk/midnight-js-fetch-zk-config-provider'),
             import('@midnight-ntwrk/midnight-js-indexer-public-data-provider'),
+            import('@midnight-ntwrk/midnight-js-http-client-proof-provider'),
+            import('@midnight-ntwrk/midnight-js-network-id'),
           ]);
+          // The SDK requires this to be set globally before any provider/tx operation.
+          setNetworkId(toMidnightNetworkId(this.config.network));
           return {
             deployContract,
             findDeployedContract,
-            CompiledContract,
             FetchZkConfigProvider,
             indexerPublicDataProvider,
+            httpClientProofProvider,
           };
         } catch (err) {
           throw new MidnightError(
             MidnightErrorCode.CONTRACT_DEPLOY_FAILED,
             'midnight-js packages are required for contract operations. ' +
             'Install them: npm install @midnight-ntwrk/midnight-js-contracts ' +
-            '@midnight-ntwrk/compact-js @midnight-ntwrk/midnight-js-fetch-zk-config-provider ' +
-            '@midnight-ntwrk/midnight-js-indexer-public-data-provider',
+            '@midnight-ntwrk/midnight-js-fetch-zk-config-provider ' +
+            '@midnight-ntwrk/midnight-js-indexer-public-data-provider ' +
+            '@midnight-ntwrk/midnight-js-http-client-proof-provider ' +
+            '@midnight-ntwrk/midnight-js-network-id',
             err as Error,
           );
         }
@@ -118,7 +143,8 @@ export class ContractClient implements IContractClient {
 
   /** Build the providers object expected by midnight-js-contracts. */
   private async buildProviders(contractAddress?: string) {
-    const { indexerPublicDataProvider, FetchZkConfigProvider } = await this.getMidnightJs();
+    const { indexerPublicDataProvider, FetchZkConfigProvider, httpClientProofProvider } =
+      await this.getMidnightJs();
 
     this.privateState.setContractAddress(contractAddress ?? '');
 
@@ -130,11 +156,19 @@ export class ContractClient implements IContractClient {
       this.config.networkConfig.indexerWsUrl,
     );
 
+    // The proof server speaks the /check + /prove circuit-level protocol, not this SDK's
+    // own ProofProvider (which targets a different /prove-tx-style HTTP contract) — the
+    // official adapter is required here.
+    const proofProvider = httpClientProofProvider(
+      this.config.networkConfig.proofProviderUrl,
+      zkConfigProvider,
+    );
+
     return {
       privateStateProvider: this.privateState,
       publicDataProvider,
       zkConfigProvider,
-      proofProvider: this.config.proofProvider,
+      proofProvider,
       walletProvider: this.config.walletProvider,
       midnightProvider: this.config.walletProvider,
     };
@@ -229,10 +263,15 @@ export class ContractClient implements IContractClient {
         ...(options.callArgs ?? []),
       );
 
+      // `result.private.result` is the JS-typed value the circuit returned (documented as
+      // the safe, non-sensitive subset to extract from the otherwise privacy-sensitive
+      // `private` field — see midnight-js-contracts' CallResultPrivate).
+      const decoded = (result as any)?.private?.result;
+
       return {
         txHash: result.public.txId,
         blockNumber: result.public.blockHeight ?? 0,
-        returnData: new Uint8Array(),
+        returnData: encodeReturnValue(decoded),
       };
     } catch (error) {
       logger.error('Contract call failed', error);
@@ -246,35 +285,30 @@ export class ContractClient implements IContractClient {
     }
   }
 
+  /**
+   * Read-only query of a contract's current on-chain public state.
+   *
+   * This does NOT invoke a circuit — invoking `callTx[method]()` (as an earlier version of
+   * this method did) builds, proves, balances, and submits a real transaction, which is
+   * wrong for a read. `method`/`args` are accepted for API compatibility but unused; decode
+   * the returned state with the contract's own generated `Contract.ledger()` function.
+   */
   async query(
     address: string,
-    method: string,
-    args: Uint8Array,
+    _method: string,
+    _args: Uint8Array,
   ): Promise<ContractQueryResult> {
-    logger.debug(`Querying contract ${address}.${method}`);
+    logger.debug(`Querying contract state: ${address}`);
 
     try {
-      const { findDeployedContract } = await this.getMidnightJs();
-      const providers = await this.buildProviders(address);
-
-      const privateStateId = this.config.privateStateId!;
-
-      try {
-        const contract = await findDeployedContract(providers, {
-          contractAddress: address,
-          compiledContract: (args as any).compiledContract,
-          privateStateId,
-          initialPrivateState: {},
-        });
-
-        const state = await (contract as any).callTx[method]?.();
-        return {
-          returnData: state ? new TextEncoder().encode(JSON.stringify(state)) : new Uint8Array(),
-          success: true,
-        };
-      } catch {
-        return { returnData: new Uint8Array(), success: false, error: 'Contract not found or query failed' };
+      const state = await this.getState(address);
+      if (!state.state) {
+        return { returnData: new Uint8Array(), success: false, error: 'Contract not found' };
       }
+      return {
+        returnData: encodeReturnValue(state.state),
+        success: true,
+      };
     } catch (error) {
       logger.error('Contract query failed', error);
       return {
@@ -295,11 +329,9 @@ export class ContractClient implements IContractClient {
         this.config.networkConfig.indexerWsUrl,
       );
 
-      const state = await (idx as any).queryContractState?.(address);
-      if (state?.data) {
-        return { data: state.data, blockHeight: state.blockHeight };
-      }
-      return {};
+      const state = await idx.queryContractState(address);
+      if (!state) return {};
+      return { state };
     } catch (error) {
       logger.error('Failed to get contract state', error);
       return {};

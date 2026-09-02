@@ -4,7 +4,7 @@
 
 import { createLogger } from '../utils/Logger';
 import { DAppConnector } from './DAppConnector';
-import { EventEmitter3 } from 'eventemitter3';
+import { EventEmitter } from 'eventemitter3';
 
 const logger = createLogger('DeepLinkManager');
 
@@ -42,7 +42,7 @@ export interface DeepLinkManagerConfig {
  * Deep link manager
  * Handles deep links and universal links for Midnight SDK
  */
-export class DeepLinkManager extends EventEmitter3 {
+export class DeepLinkManager extends EventEmitter {
   private config: DeepLinkManagerConfig;
   private dappConnector: DAppConnector | null = null;
   private initialUrl: string | null = null;
@@ -227,7 +227,7 @@ export class DeepLinkManager extends EventEmitter3 {
       }
 
       // Subscribe to URL changes
-      this.urlSubscription = Linking.addEventListener('url', ({ url }) => {
+      this.urlSubscription = Linking.addEventListener('url', ({ url }: { url: string }) => {
         if (url) {
           logger.debug(`Received deep link: ${url}`);
           this.processDeepLink(url);

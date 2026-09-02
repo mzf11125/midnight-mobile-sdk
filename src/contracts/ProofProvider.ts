@@ -22,6 +22,21 @@ export interface ProofRequest {
   method?: string;
 }
 
+interface VerifyResponseBody {
+  valid?: boolean;
+}
+
+interface StatusResponseBody {
+  queueSize?: number;
+  averageProofTime?: number;
+}
+
+interface ProveResponseBody {
+  proof: number[];
+  outputs?: number[];
+  proofId: string;
+}
+
 /**
  * Proof response
  */
@@ -135,7 +150,7 @@ export class ProofProvider {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
 
-      const result = await response.json();
+      const result = await response.json() as VerifyResponseBody;
       return result.valid === true;
     } catch (error) {
       logger.error('Proof verification failed', error);
@@ -177,7 +192,7 @@ export class ProofProvider {
         return { healthy: false };
       }
 
-      const data = await response.json();
+      const data = await response.json() as StatusResponseBody;
       return {
         healthy: true,
         queueSize: data.queueSize,
@@ -221,7 +236,7 @@ export class ProofProvider {
       throw new Error(`HTTP ${response.status}: ${errorText}`);
     }
 
-    const data = await response.json();
+    const data = await response.json() as ProveResponseBody;
     const duration = Date.now() - startTime;
 
     return {
@@ -254,7 +269,7 @@ export class ProofProvider {
   /**
    * Node.js fetch polyfill
    */
-  private async nodeFetch(url: string, options: RequestInit = {}): Promise<Response> {
+  private async nodeFetch(url: string | URL | Request, options: RequestInit = {}): Promise<Response> {
     // Try to import node-fetch
     try {
       const nodeFetch = await import('node-fetch');

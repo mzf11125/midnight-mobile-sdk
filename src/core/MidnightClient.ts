@@ -22,6 +22,8 @@ import {
   IMidnightWallet,
   IContractClient,
   IIndexerClient,
+  MidnightError,
+  MidnightErrorCode,
 } from '../types';
 import { NetworkConfig } from './NetworkConfig';
 import { createLogger } from '../utils/Logger';
@@ -31,7 +33,7 @@ import { SecureStorage, createSecureStorage } from '../wallet/SecureStorage';
 import { BiometricAuth, createBiometricAuth } from '../wallet/BiometricAuth';
 import { createWallet, WalletConfig } from '../wallet/MidnightWallet';
 import { ProofProvider, createProofProvider } from '../contracts/ProofProvider';
-import { createContractClient } from '../contracts/ContractClient';
+import { createContractClient, toMidnightNetworkId } from '../contracts/ContractClient';
 import {
   createMobileWalletProvider,
   type MobileWalletProvider,
@@ -74,6 +76,8 @@ export class MidnightClient extends EventEmitter {
 
     try {
       this.updateState('connecting');
+
+      await this.syncNetworkId();
 
       const networkConfig = NetworkConfig.getInstance();
       if (this.config.customEndpoints) {
@@ -127,27 +131,13 @@ export class MidnightClient extends EventEmitter {
 
       if (this.config.walletProvider) {
         this.mobileWalletProvider = this.config.walletProvider;
+        this.contractClient = this.buildContractClient(networkConfig.getCurrentConfig());
       } else {
-        this.mobileWalletProvider = createMobileWalletProvider({
-          coinPublicKey: '',
-          encryptionPublicKey: '',
-          sign: (_payload: Uint8Array) => new Uint8Array(64),
-          submitTx: async (_tx: unknown) => {
-            throw new Error('WalletProvider.submitTx not configured. Sign in or create a wallet first.');
-          },
-        });
+        // No fake fallback: deploy/call/query throw a clear error until the app calls
+        // configureWalletProvider() with a real signer.
+        this.mobileWalletProvider = null;
+        this.contractClient = null;
       }
-
-      this.contractClient = createContractClient({
-        network: this.config.network,
-        proofProvider: this.proofProvider,
-        indexerClient: this.indexerClient as IndexerClient,
-        networkConfig: networkConfig.getCurrentConfig(),
-        zkAssetBase: this.config.zkAssetBase ?? '/zk',
-        walletProvider: this.mobileWalletProvider!,
-        privateStateProvider: this.privateStateProvider!,
-        privateStateId: 'mobilePrivateState',
-      });
 
       this.dappConnector = createDAppConnector();
       this.deepLinkManager = createDeepLinkManager();
@@ -170,19 +160,31 @@ export class MidnightClient extends EventEmitter {
 
   configureWalletProvider(config: MobileWalletProviderConfig): void {
     this.mobileWalletProvider = createMobileWalletProvider(config);
+    this.contractClient = this.buildContractClient(NetworkConfig.getInstance().getCurrentConfig());
+  }
 
-    const networkConfig = NetworkConfig.getInstance();
-
-    this.contractClient = createContractClient({
+  /** Build a ContractClient wired to the currently configured mobile wallet provider. */
+  private buildContractClient(currentNetworkConfig: ReturnType<NetworkConfig['getCurrentConfig']>): IContractClient {
+    return createContractClient({
       network: this.config.network,
-      proofProvider: this.proofProvider!,
       indexerClient: this.indexerClient as IndexerClient,
-      networkConfig: networkConfig.getCurrentConfig(),
+      networkConfig: currentNetworkConfig,
       zkAssetBase: this.config.zkAssetBase ?? '/zk',
-      walletProvider: this.mobileWalletProvider,
+      walletProvider: this.mobileWalletProvider!,
       privateStateProvider: this.privateStateProvider!,
       privateStateId: 'mobilePrivateState',
     });
+  }
+
+  /** Sync the global midnight-js network ID (required before any midnight-js SDK operation). */
+  private async syncNetworkId(): Promise<void> {
+    try {
+      const { setNetworkId } = await import('@midnight-ntwrk/midnight-js-network-id');
+      setNetworkId(toMidnightNetworkId(this.config.network));
+    } catch {
+      // Package not installed — fine for wallet-only usage; contract operations will
+      // fail with a clear error (from ContractClient) if attempted.
+    }
   }
 
   async createWallet(): Promise<WalletInfo> {
@@ -243,17 +245,32 @@ export class MidnightClient extends EventEmitter {
   }
 
   async deployContract(options: ContractDeployOptions): Promise<ContractDeployResult> {
-    if (!this.contractClient) throw new Error('Contract client not initialized');
+    if (!this.contractClient) {
+      throw new MidnightError(
+        MidnightErrorCode.CONTRACT_DEPLOY_FAILED,
+        'No wallet provider configured. Call configureWalletProvider() before deploying contracts.',
+      );
+    }
     return await this.contractClient.deploy(options);
   }
 
   async callContract(options: ContractCallOptions): Promise<ContractCallResult> {
-    if (!this.contractClient) throw new Error('Contract client not initialized');
+    if (!this.contractClient) {
+      throw new MidnightError(
+        MidnightErrorCode.CONTRACT_CALL_FAILED,
+        'No wallet provider configured. Call configureWalletProvider() before calling contracts.',
+      );
+    }
     return await this.contractClient.call(options);
   }
 
   async queryContract(address: string, method: string, args: Uint8Array): Promise<unknown> {
-    if (!this.contractClient) throw new Error('Contract client not initialized');
+    if (!this.contractClient) {
+      throw new MidnightError(
+        MidnightErrorCode.CONTRACT_QUERY_FAILED,
+        'No wallet provider configured. Call configureWalletProvider() before querying contracts.',
+      );
+    }
     const result = await this.contractClient.query(address, method, args);
     return result.returnData;
   }
@@ -303,6 +320,7 @@ export class MidnightClient extends EventEmitter {
   setNetwork(network: NetworkType): void {
     this.config.network = network;
     NetworkConfig.getInstance().setCurrentNetwork(network);
+    void this.syncNetworkId();
     if (this.wallet) {
       void (this.wallet as any).setNetwork(network);
     }

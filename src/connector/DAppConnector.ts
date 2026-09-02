@@ -12,7 +12,7 @@ import {
 } from '../types';
 import { createLogger } from '../utils/Logger';
 import { validateUrl } from '../utils/Validation';
-import { EventEmitter3 } from 'eventemitter3';
+import { EventEmitter } from 'eventemitter3';
 
 const logger = createLogger('DAppConnector');
 
@@ -44,7 +44,7 @@ export interface DAppConnectorEvents {
  * DApp connector implementation
  * Handles deep links and QR codes for DApp connections
  */
-export class DAppConnector extends EventEmitter3 implements IDAppConnector {
+export class DAppConnector extends EventEmitter implements IDAppConnector {
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private requestTimeout: number = 300000; // 5 minutes default
   private connectedDApp: { name: string; url: string } | null = null;
@@ -259,7 +259,7 @@ export class DAppConnector extends EventEmitter3 implements IDAppConnector {
   /**
    * Handle DApp request
    */
-  private async handleRequest(request: DAppRequest): Promise<void> {
+  private async handleRequest(request: DAppRequest): Promise<DAppResponse> {
     // Validate request
     if (!this.isValidRequest(request)) {
       throw new Error('Invalid DApp request');

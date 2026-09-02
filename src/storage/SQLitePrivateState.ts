@@ -264,7 +264,7 @@ export class SQLitePrivateState extends StorageAdapter {
     lte?: string;
     limit?: number;
     reverse?: boolean;
-  } = {}): AsyncIterator<{ key: string; value: Uint8Array }> {
+  } = {}): AsyncIterableIterator<{ key: string; value: Uint8Array }> {
     if (this.useMemory && this.memoryFallback) {
       yield* this.memoryFallback.iterator(opts);
       return;

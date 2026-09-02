@@ -38,16 +38,17 @@
   },
   "dependencies": {
     "@apollo/client": "^3.11.8",
+    "bip39": "^3.1.0",
+    "eventemitter3": "^5.0.1",
     "graphql": "^16.9.0",
     "graphql-ws": "^5.16.2",
-    "bip39": "^3.1.0",
     "hdkey": "^2.1.0",
-    "eventemitter3": "^5.0.1",
     "uuid": "^11.0.3"
   },
   "peerDependencies": {
     "@midnight-ntwrk/compact-js": ">=2.5.0",
     "@midnight-ntwrk/compact-runtime": ">=0.15.0",
+    "@midnight-ntwrk/ledger-v8": ">=8.0.3",
     "@midnight-ntwrk/midnight-js-contracts": ">=4.0.2",
     "@midnight-ntwrk/midnight-js-fetch-zk-config-provider": ">=4.0.2",
     "@midnight-ntwrk/midnight-js-http-client-proof-provider": ">=4.0.2",
@@ -55,15 +56,14 @@
     "@midnight-ntwrk/midnight-js-network-id": ">=4.0.2",
     "@midnight-ntwrk/midnight-js-node-zk-config-provider": ">=4.0.2",
     "@midnight-ntwrk/midnight-js-types": ">=4.0.2",
-    "@midnight-ntwrk/ledger-v8": ">=8.0.3",
-    "@midnight-ntwrk/zkp": ">=2.0.0",
-    "@midnight-ntwrk/wallet-sdk-hd": ">=3.0.1",
-    "@midnight-ntwrk/wallet-sdk-facade": ">=3.0.0",
+    "@midnight-ntwrk/midnight-js-utils": ">=4.0.2",
+    "@midnight-ntwrk/wallet-sdk-address-format": ">=3.1.0",
     "@midnight-ntwrk/wallet-sdk-dust-wallet": ">=3.0.0",
+    "@midnight-ntwrk/wallet-sdk-facade": ">=3.0.0",
+    "@midnight-ntwrk/wallet-sdk-hd": ">=3.0.1",
     "@midnight-ntwrk/wallet-sdk-shielded": ">=2.1.0",
     "@midnight-ntwrk/wallet-sdk-unshielded-wallet": ">=2.1.0",
-    "@midnight-ntwrk/wallet-sdk-address-format": ">=3.1.0",
-    "@midnight-ntwrk/midnight-js-utils": ">=4.0.2",
+    "@midnight-ntwrk/zkp": ">=2.0.0",
     "expo-local-authentication": ">=13.0.0",
     "expo-secure-store": ">=12.0.0",
     "react": ">=18.0.0",
@@ -71,36 +71,93 @@
     "react-native-quick-sqlite": ">=5.0.0"
   },
   "peerDependenciesMeta": {
-    "@midnight-ntwrk/compact-js": { "optional": true },
-    "@midnight-ntwrk/compact-runtime": { "optional": true },
-    "@midnight-ntwrk/midnight-js-contracts": { "optional": true },
-    "@midnight-ntwrk/midnight-js-fetch-zk-config-provider": { "optional": true },
-    "@midnight-ntwrk/midnight-js-http-client-proof-provider": { "optional": true },
-    "@midnight-ntwrk/midnight-js-indexer-public-data-provider": { "optional": true },
-    "@midnight-ntwrk/midnight-js-network-id": { "optional": true },
-    "@midnight-ntwrk/midnight-js-node-zk-config-provider": { "optional": true },
-    "@midnight-ntwrk/midnight-js-types": { "optional": true },
-    "@midnight-ntwrk/ledger-v8": { "optional": true },
-    "@midnight-ntwrk/zkp": { "optional": true },
-    "@midnight-ntwrk/wallet-sdk-hd": { "optional": true },
-    "@midnight-ntwrk/wallet-sdk-facade": { "optional": true },
-    "@midnight-ntwrk/wallet-sdk-dust-wallet": { "optional": true },
-    "@midnight-ntwrk/wallet-sdk-shielded": { "optional": true },
-    "@midnight-ntwrk/wallet-sdk-unshielded-wallet": { "optional": true },
-    "@midnight-ntwrk/wallet-sdk-address-format": { "optional": true },
-    "@midnight-ntwrk/midnight-js-utils": { "optional": true },
-    "expo-local-authentication": { "optional": true },
-    "expo-secure-store": { "optional": true },
-    "react": { "optional": true },
-    "react-native": { "optional": true },
-    "react-native-quick-sqlite": { "optional": true }
+    "@midnight-ntwrk/compact-js": {
+      "optional": true
+    },
+    "@midnight-ntwrk/compact-runtime": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-contracts": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-fetch-zk-config-provider": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-http-client-proof-provider": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-indexer-public-data-provider": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-network-id": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-node-zk-config-provider": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-types": {
+      "optional": true
+    },
+    "@midnight-ntwrk/ledger-v8": {
+      "optional": true
+    },
+    "@midnight-ntwrk/zkp": {
+      "optional": true
+    },
+    "@midnight-ntwrk/wallet-sdk-hd": {
+      "optional": true
+    },
+    "@midnight-ntwrk/wallet-sdk-facade": {
+      "optional": true
+    },
+    "@midnight-ntwrk/wallet-sdk-dust-wallet": {
+      "optional": true
+    },
+    "@midnight-ntwrk/wallet-sdk-shielded": {
+      "optional": true
+    },
+    "@midnight-ntwrk/wallet-sdk-unshielded-wallet": {
+      "optional": true
+    },
+    "@midnight-ntwrk/wallet-sdk-address-format": {
+      "optional": true
+    },
+    "@midnight-ntwrk/midnight-js-utils": {
+      "optional": true
+    },
+    "expo-local-authentication": {
+      "optional": true
+    },
+    "expo-secure-store": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-native": {
+      "optional": true
+    },
+    "react-native-quick-sqlite": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@midnight-ntwrk/compact-js": "^2.5.1",
+    "@midnight-ntwrk/midnight-js-contracts": "^4.1.1",
+    "@midnight-ntwrk/midnight-js-fetch-zk-config-provider": "^4.1.1",
+    "@midnight-ntwrk/midnight-js-http-client-proof-provider": "^4.1.1",
+    "@midnight-ntwrk/midnight-js-indexer-public-data-provider": "^4.1.1",
+    "@midnight-ntwrk/midnight-js-network-id": "^4.1.1",
+    "@midnight-ntwrk/midnight-js-types": "^4.1.1",
     "@types/bip39": "^3.0.0",
     "@types/hdkey": "^2.0.2",
     "@types/jest": "^29.5.14",
     "@types/react": "^18.3.12",
     "@types/uuid": "^10.0.0",
-    "typescript": "^5.6.3"
+    "eslint": "^10.9.1",
+    "globals": "^17.12.0",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.69.0"
   }
 }

@@ -156,7 +156,7 @@ export interface IStorageAdapter {
   getBatch(keys: string[]): Promise<(Uint8Array | undefined)[]>;
   putBatch(entries: Array<{ key: string; value: Uint8Array }>): Promise<void>;
   delBatch(keys: string[]): Promise<void>;
-  iterator(opts?: { gte?: string; lte?: string; limit?: number }): AsyncIterator<Entry>;
+  iterator(opts?: { gte?: string; lte?: string; limit?: number }): AsyncIterableIterator<Entry>;
   clear(): Promise<void>;
   close(): Promise<void>;
 }
@@ -279,6 +279,10 @@ export interface IMidnightWallet {
 export interface IContractClient {
   deploy(options: ContractDeployOptions): Promise<ContractDeployResult>;
   call(options: ContractCallOptions): Promise<ContractCallResult>;
+  /**
+   * Read-only read of a contract's current on-chain public state. Does not invoke a
+   * circuit or submit a transaction. `method`/`args` are reserved for API compatibility.
+   */
   query(address: string, method: string, args: Uint8Array): Promise<ContractQueryResult>;
   getState(address: string): Promise<Record<string, unknown>>;
 }

@@ -20,6 +20,8 @@ export interface SecureStorageOptions {
   requireAuthentication?: boolean;
   /** Authentication prompt message */
   authenticationPrompt?: string;
+  /** Keychain accessibility level (iOS, e.g. 'AFTER_FIRST_UNLOCK') */
+  keychainAccessibility?: string;
 }
 
 /**

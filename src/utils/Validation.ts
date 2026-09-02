@@ -249,6 +249,7 @@ export function sanitizeString(input: string, maxLength = 1000): string {
   }
 
   // Remove null bytes and control characters
+  // eslint-disable-next-line no-control-regex -- intentional: stripping control chars is the point
   let sanitized = input.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]/g, '');
 
   // Trim whitespace

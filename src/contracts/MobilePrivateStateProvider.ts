@@ -55,12 +55,17 @@ export interface MobilePrivateStateProvider {
 
 /**
  * Backing storage interface — any LevelDB/SQLite adapter with put/get/del.
+ *
+ * `getKeys`/`delBatch` are optional: when present (e.g. SQLitePrivateState), they
+ * enable a real prefix-scoped `clear()`/`clearSigningKeys()` instead of a no-op.
  */
 export interface PrivateStateStore {
   get(key: string): Promise<Uint8Array | undefined>;
   put(key: string, value: Uint8Array): Promise<void>;
   del(key: string): Promise<void>;
   close(): Promise<void>;
+  getKeys?(opts?: { gte?: string; lte?: string; limit?: number }): Promise<string[]>;
+  delBatch?(keys: string[]): Promise<void>;
 }
 
 /**
@@ -148,6 +153,18 @@ export function createPersistedPrivateStateProvider(
   const prefix = (id: string) => `contract:${scope}:${id}`;
   const signingKeyPrefix = 'signing_key:';
 
+  /** Delete every stored key whose name starts with `keyPrefix`, if the store supports scans. */
+  const clearByPrefix = async (keyPrefix: string): Promise<void> => {
+    if (!store.getKeys || !store.delBatch) {
+      logger.warn(`Store does not support scoped clear (missing getKeys/delBatch) for prefix: ${keyPrefix}`);
+      return;
+    }
+    const keys = await store.getKeys({ gte: keyPrefix, lte: keyPrefix + '￿' });
+    if (keys.length > 0) {
+      await store.delBatch(keys);
+    }
+  };
+
   const encodeState = (state: unknown): Uint8Array => {
     const json = JSON.stringify(state);
     return new TextEncoder().encode(json);
@@ -195,7 +212,7 @@ export function createPersistedPrivateStateProvider(
     },
 
     async clear() {
-      logger.warn('Persisted provider clear — scoped delete not supported; clearing all contract state');
+      await clearByPrefix(`contract:${scope}:`);
     },
 
     async setSigningKey(address: string, key: unknown) {
@@ -226,7 +243,7 @@ export function createPersistedPrivateStateProvider(
     },
 
     async clearSigningKeys() {
-      logger.warn('Persisted provider clearSigningKeys not implemented for scoped cleanup');
+      await clearByPrefix(signingKeyPrefix);
     },
 
     async exportPrivateStates() {

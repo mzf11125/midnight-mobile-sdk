@@ -126,7 +126,13 @@ export class MidnightProtocol {
    * Create a handshake message
    */
   createHandshake(data: HandshakeMessage['data']): HandshakeMessage {
-    return this.createMessage('handshake', data);
+    return {
+      version: PROTOCOL_VERSION,
+      type: 'handshake',
+      id: this.generateId(),
+      timestamp: Date.now(),
+      data,
+    };
   }
 
   /**
